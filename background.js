@@ -52,21 +52,26 @@ async function handleDownload(doi) {
 async function findPDFUrl(mirror, doi) {
   const url = mirror + "/" + doi;
 
-  const res = await fetch(url, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    },
-  });
+  let res = await fetch(url, { credentials: "include" });
 
   // If Sci-Hub returned the PDF directly
-  const contentType = res.headers.get("Content-Type") || "";
+  let contentType = res.headers.get("Content-Type") || "";
   if (contentType.includes("application/pdf")) {
     return res.url;
   }
 
-  const html = await res.text();
+  let html = await res.text();
+
+  // Sci-Hub's "are you a robot?" page is an ALTCHA proof-of-work widget, not a visual
+  // captcha. Solve it here, then re-fetch the page with the now-trusted session cookie.
+  if (ALTCHA_RE.test(html) && (await solveAltcha(mirror, html))) {
+    res = await fetch(url, { credentials: "include" });
+    contentType = res.headers.get("Content-Type") || "";
+    if (contentType.includes("application/pdf")) {
+      return res.url;
+    }
+    html = await res.text();
+  }
 
   // Check for Cloudflare challenge
   if (html.includes("Just a moment") && html.includes("cf_chl")) {
@@ -149,6 +154,50 @@ async function findPDFUrl(mirror, doi) {
   }
 
   return null;
+}
+
+// ALTCHA robot check (sci-hub.ru, 2026): <altcha-widget challengeurl="/captcha/challenge/<id>">
+const ALTCHA_RE = /challengeurl\s*=\s*"(\/captcha\/challenge\/(\d+))"/;
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Find n <= maxNumber with sha256(salt + n) === challenge and POST the base64 payload to
+// /captcha/solution/<id> — the same steps altcha.min.js runs when you tick the box.
+async function solveAltcha(mirror, html) {
+  const m = html.match(ALTCHA_RE);
+  if (!m) return false;
+  try {
+    const ch = await (await fetch(mirror + m[1], { credentials: "include" })).json();
+    if (String(ch.algorithm || "").toUpperCase() !== "SHA-256") return false;
+    const max = Number(ch.maxNumber || 1000000);
+    let number = -1;
+    for (let i = 0; i <= max; i++) {
+      if ((await sha256Hex(ch.salt + i)) === ch.challenge) {
+        number = i;
+        break;
+      }
+    }
+    if (number < 0) return false;
+    const payload = btoa(JSON.stringify({
+      algorithm: ch.algorithm, challenge: ch.challenge, number: number,
+      salt: ch.salt, signature: ch.signature || "",
+    }));
+    const v = await fetch(mirror + "/captcha/solution/" + m[2], {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ captcha: payload }),
+    });
+    const ok = v.ok && Boolean((await v.json()).success);
+    console.log(`Sci-Hub ext: ALTCHA ${m[2]} on ${mirror}: ${ok ? "solved" : "rejected"}`);
+    return ok;
+  } catch (err) {
+    console.log(`Sci-Hub ext: ALTCHA solve failed on ${mirror}: ${err.message}`);
+    return false;
+  }
 }
 
 function normalizeUrl(url, mirror) {

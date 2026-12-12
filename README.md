@@ -8,6 +8,7 @@ A Chrome extension that detects DOIs on journal/paper pages and downloads PDFs d
 2. A floating **Sci-Hub PDF** button appears in the bottom-right corner
 3. Click it and the extension fetches the paper from Sci-Hub in the background — the PDF downloads directly to your Downloads folder
 4. If one Sci-Hub mirror fails, it automatically tries the next one
+5. If Sci-Hub shows its "are you a robot?" check (ALTCHA proof-of-work), the extension solves it in the background and carries on — no clicking needed
 
 The extension does NOT open a new tab or redirect you. The PDF downloads silently while you stay on the page.
 
